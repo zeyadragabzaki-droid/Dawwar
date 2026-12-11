@@ -1,0 +1,697 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model — دوّر (Dawwar) Lost & Found Platform
+// ===============================================================
+//
+// Collection: users
+// Document ID: {userId} (matches Firebase Auth UID)
+// Fields:
+//   - id: string (optional, if present must equal userId; immutable)
+//   - name: string (required, 1..100 chars)
+//   - email: string (required, valid email, <= 254 chars)
+//   - phone: string (required, <= 30 chars; PII - owner/admin only)
+//   - passwordHash: string (optional, <= 200 chars; server-managed, immutable for non-admins)
+//   - role: string (required, 'owner' | 'finder' | 'staff' | 'admin'; non-admin create: 'owner' | 'finder'; immutable for non-admins)
+//   - status: string (required, 'active' | 'suspended'; non-admin create: 'active'; immutable for non-admins)
+//   - location: string (required, 1..120 chars)
+//   - collectionPointId: string | null (optional, <= 100 chars; admin-assigned, immutable for non-admins)
+//   - createdAt: timestamp | ISO-8601 string (required; immutable)
+//
+// Collection: items
+// Document ID: {itemId}
+// NOTE: Publicly readable listing fields ONLY. Sensitive fields ('marks', 'serialHint', 'sensitiveNotes', 'answerHash') are forbidden here and live in itemSecrets/{itemId} or securityQuestions/{questionId}.
+// Fields:
+//   - id: string (optional, if present must equal itemId; immutable)
+//   - referenceCode: string (required, 3..32 chars; immutable)
+//   - type: string (required, 'lost' | 'found'; immutable)
+//   - ownerId: string (required unless finderId is set, 1..128 chars; immutable)
+//   - finderId: string (optional, 1..128 chars; immutable)
+//   - title: string (required, 2..120 chars)
+//   - category: string (required, 'wallet' | 'phone' | 'keys' | 'bag' | 'documents' | 'other')
+//   - description: string (required, 1..2000 chars)
+//   - color: string (required, 1..40 chars)
+//   - locationText: string (required, 1..200 chars)
+//   - lat: number (required, -90..90)
+//   - lng: number (required, -180..180)
+//   - dateEvent: string (required, YYYY-MM-DD)
+//   - timeEvent: string | null (optional, <= 20 chars)
+//   - status: string (required, 'lost' | 'found' | 'matched' | 'pending_verification' | 'returned' | 'rejected'; create: 'lost' | 'found' matching type; only admin can set 'rejected')
+//   - handoverMode: string (required, 'collection_point' | 'keep_with_finder')
+//   - collectionPointId: string | null (optional, <= 100 chars)
+//   - storageSlot: string | null (optional, <= 64 chars; staff/admin only)
+//   - createdAt: timestamp | ISO-8601 string (required; immutable)
+//
+// Collection: itemSecrets
+// Document ID: {itemId} (matches items/{itemId})
+// Fields:
+//   - marks: string (sensitive identifying marks)
+//   - sensitiveNotes: string (optional sensitive notes)
+//   - serialHint: string (optional serial hint)
+//   - approvedClaimantId: string (optional, server-managed)
+//   (Server-managed via firebase-admin; direct client writes denied)
+//
+// Collection: itemPhotos
+// Document ID: {photoId}
+// Fields:
+//   - id: string (optional, if present must equal photoId; immutable)
+//   - itemId: string (required, 1..128 chars; immutable)
+//   - url: string (required, https://, http://, or /uploads/ path without '..', <= 2048 chars)
+//   - isPrimary: bool (required)
+//   - order: number (required, 0..50)
+//   - isSensitive: bool (required; public reads only when false)
+//
+// Collection: securityQuestions
+// Document ID: {questionId}
+//   (Contains answerHash — strictly server-only via firebase-admin; all client access denied)
+//
+// Collection: claims
+// Document ID: {claimId} (deterministic {itemId}_{claimantId} or {claimantId}_{itemId} recommended for cross-collection rule lookups)
+//   (Server-managed via Next.js API + firebase-admin to enforce 3-attempt limit and 24-hour lockouts; direct client writes denied)
+//
+// Collection: collectionPoints
+// Document ID: {pointId}
+// Fields:
+//   - id: string (optional, if present must equal pointId; immutable)
+//   - name: string (required, 1..150 chars)
+//   - address: string (required, 1..300 chars)
+//   - lat: number (required, -90..90)
+//   - lng: number (required, -180..180)
+//   - openingHours: string (required, 1..150 chars)
+//   - partnerId: string (required, 1..128 chars)
+//
+// Collection: partners
+// Document ID: {partnerId}
+// Fields:
+//   - id: string (optional, if present must equal partnerId; immutable)
+//   - name: string (required, 1..150 chars)
+//   - type: string (required, 1..80 chars)
+//   - plan: string (required, 1..80 chars)
+//   - processedCount: number (required, >= 0)
+//   - status: string (required, 'active' | 'renewal_pending' | 'suspended')
+//   - createdAt: timestamp | ISO-8601 string (required; immutable)
+//
+// Collection: handovers
+// Document ID: {handoverId}
+//   (Server-managed via firebase-admin; direct client writes denied)
+//
+// Collection: notifications
+// Document ID: {notificationId}
+// Fields:
+//   - id: string (optional, if present must equal notificationId)
+//   - userId: string (required, 1..128 chars)
+//   - type: string (required, 1..64 chars)
+//   - title: string (required, 1..200 chars)
+//   - message: string (required, 1..1000 chars)
+//   - link: string | null (optional, <= 500 chars)
+//   - read: bool (required; only field owner can update)
+//   - createdAt: timestamp | ISO-8601 string (required)
+//
+// Collection: fraudReports
+// Document ID: {reportId}
+// Fields:
+//   - id: string (optional, if present must equal reportId; immutable)
+//   - itemId: string (required, 1..128 chars; immutable)
+//   - reporterId: string (required, 1..128 chars; must equal request.auth.uid on create; immutable)
+//   - reason: string (required, 5..1000 chars; immutable)
+//   - status: string (required, 'pending' | 'resolved' | 'dismissed'; create: 'pending')
+//   - reviewedBy: string | null (optional, <= 128 chars; admin-only)
+//   - createdAt: timestamp | ISO-8601 string (required; immutable)
+//
+// Collection: messages
+// Document ID: {messageId}
+// NOTE: Strictly no 'phone' or 'email' fields allowed to prevent PII exposure.
+// Fields:
+//   - id: string (optional, if present must equal messageId; immutable)
+//   - itemId: string (required, 1..128 chars; immutable)
+//   - claimId: string (required, 1..128 chars; must reference an approved claim for itemId)
+//   - senderId: string (required, 1..128 chars; must equal request.auth.uid on create)
+//   - senderName: string (required, 1..100 chars)
+//   - body: string (required, 1..1000 chars)
+//   - createdAt: timestamp | ISO-8601 string (required)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function userDocExists() {
+      return isAuthenticated() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function getUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isActiveUser() {
+      return isAuthenticated() && (
+        (userDocExists() && getUserData().status == 'active') ||
+        (!userDocExists() && 'role' in request.auth.token)
+      );
+    }
+
+    function hasTokenRole(role) {
+      return isAuthenticated() &&
+        'role' in request.auth.token &&
+        request.auth.token.role == role &&
+        (!userDocExists() || getUserData().status == 'active');
+    }
+
+    function hasUserDocRole(role) {
+      return userDocExists() &&
+        getUserData().role == role &&
+        getUserData().status == 'active';
+    }
+
+    function isAdmin() {
+      return hasTokenRole('admin') || hasUserDocRole('admin');
+    }
+
+    function isStaff() {
+      return hasTokenRole('staff') || hasUserDocRole('staff');
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function validDocId(data, docId) {
+      return !('id' in data) || (data.id is string && data.id == docId);
+    }
+
+    function validStringValue(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function validOptionalNullableString(data, field, minLen, maxLen) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is string && data[field].size() >= minLen && data[field].size() <= maxLen);
+    }
+
+    function isValidEmail(email) {
+      return email is string &&
+        email.size() <= 254 &&
+        email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function isValidDateString(dateStr) {
+      return dateStr is string &&
+        dateStr.size() <= 40 &&
+        dateStr.matches("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?(Z|[+-]\\d{2}:\\d{2})?$");
+    }
+
+    function isValidTimestampOrDate(val) {
+      return (val is timestamp) || isValidDateString(val);
+    }
+
+    function isRecentIfTimestamp(val) {
+      return !(val is timestamp) ||
+        (val <= request.time && val > request.time - duration.value(10, 'm'));
+    }
+
+    function isValidPhotoUrl(url) {
+      return url is string &&
+        url.size() > 0 &&
+        url.size() <= 2048 &&
+        !url.matches(".*\\.\\..*") &&
+        (
+          url.matches("^https://.*") ||
+          url.matches("^http://.*") ||
+          url.matches("^/uploads/[a-zA-Z0-9._/-]+$")
+        );
+    }
+
+    function isValidLatLng(lat, lng) {
+      return lat is number && lat >= -90 && lat <= 90 &&
+        lng is number && lng >= -180 && lng <= 180;
+    }
+
+    function itemExists(itemId) {
+      return itemId is string &&
+        itemId.size() > 0 &&
+        exists(/databases/$(database)/documents/items/$(itemId));
+    }
+
+    function getItemData(itemId) {
+      return get(/databases/$(database)/documents/items/$(itemId)).data;
+    }
+
+    function isItemOwnerOrFinder(itemData) {
+      return isAuthenticated() && (
+        ('ownerId' in itemData && itemData.ownerId == request.auth.uid) ||
+        ('finderId' in itemData && itemData.finderId == request.auth.uid)
+      );
+    }
+
+    function isItemOwnerById(itemId) {
+      return isAuthenticated() &&
+        itemExists(itemId) &&
+        isItemOwnerOrFinder(getItemData(itemId));
+    }
+
+    function staffMatchesCollectionPoint(pointId) {
+      return !userDocExists() ||
+        !('collectionPointId' in getUserData()) ||
+        getUserData().collectionPointId == null ||
+        getUserData().collectionPointId == pointId;
+    }
+
+    function isStaffForItemData(itemData) {
+      return isStaff() &&
+        itemData.handoverMode == 'collection_point' &&
+        'collectionPointId' in itemData &&
+        itemData.collectionPointId is string &&
+        itemData.collectionPointId.size() > 0 &&
+        staffMatchesCollectionPoint(itemData.collectionPointId);
+    }
+
+    function isStaffForItem(itemId) {
+      return isStaff() &&
+        itemExists(itemId) &&
+        isStaffForItemData(getItemData(itemId));
+    }
+
+    function hasApprovedClaim(itemId) {
+      return isAuthenticated() && itemId is string && itemId.size() > 0 && (
+        (
+          exists(/databases/$(database)/documents/claims/$(itemId + '_' + request.auth.uid)) &&
+          get(/databases/$(database)/documents/claims/$(itemId + '_' + request.auth.uid)).data.itemId == itemId &&
+          get(/databases/$(database)/documents/claims/$(itemId + '_' + request.auth.uid)).data.claimantId == request.auth.uid &&
+          get(/databases/$(database)/documents/claims/$(itemId + '_' + request.auth.uid)).data.status == 'approved'
+        ) ||
+        (
+          exists(/databases/$(database)/documents/claims/$(request.auth.uid + '_' + itemId)) &&
+          get(/databases/$(database)/documents/claims/$(request.auth.uid + '_' + itemId)).data.itemId == itemId &&
+          get(/databases/$(database)/documents/claims/$(request.auth.uid + '_' + itemId)).data.claimantId == request.auth.uid &&
+          get(/databases/$(database)/documents/claims/$(request.auth.uid + '_' + itemId)).data.status == 'approved'
+        )
+      );
+    }
+
+    function isApprovedClaimDoc(claimId, itemId) {
+      return isAuthenticated() &&
+        claimId is string &&
+        claimId.size() > 0 &&
+        exists(/databases/$(database)/documents/claims/$(claimId)) &&
+        get(/databases/$(database)/documents/claims/$(claimId)).data.itemId == itemId &&
+        get(/databases/$(database)/documents/claims/$(claimId)).data.claimantId == request.auth.uid &&
+        get(/databases/$(database)/documents/claims/$(claimId)).data.status == 'approved';
+    }
+
+    // ===============================================================
+    // Domain Validators (Called in BOTH create and update)
+    // ===============================================================
+
+    function isValidUser(data, userId) {
+      return validDocId(data, userId) &&
+        hasRequiredFields(['name', 'email', 'phone', 'role', 'status', 'location', 'createdAt']) &&
+        hasOnlyAllowedFields([
+          'id', 'name', 'email', 'phone', 'passwordHash',
+          'role', 'status', 'location', 'collectionPointId', 'createdAt'
+        ]) &&
+        validStringValue(data.name, 1, 100) &&
+        isValidEmail(data.email) &&
+        validStringValue(data.phone, 0, 30) &&
+        validOptionalNullableString(data, 'passwordHash', 0, 200) &&
+        data.role in ['owner', 'finder', 'staff', 'admin'] &&
+        data.status in ['active', 'suspended'] &&
+        validStringValue(data.location, 1, 120) &&
+        validOptionalNullableString(data, 'collectionPointId', 1, 100) &&
+        isValidTimestampOrDate(data.createdAt);
+    }
+
+    function isValidItem(data, itemId) {
+      return validDocId(data, itemId) &&
+        hasRequiredFields([
+          'referenceCode', 'type', 'title', 'category', 'description',
+          'color', 'locationText', 'lat', 'lng', 'dateEvent',
+          'status', 'handoverMode', 'createdAt'
+        ]) &&
+        hasOnlyAllowedFields([
+          'id', 'referenceCode', 'type', 'ownerId', 'finderId',
+          'title', 'category', 'description', 'color', 'locationText',
+          'lat', 'lng', 'dateEvent', 'timeEvent', 'status',
+          'handoverMode', 'collectionPointId', 'storageSlot', 'createdAt'
+        ]) &&
+        (
+          ('ownerId' in data && validStringValue(data.ownerId, 1, 128)) ||
+          ('finderId' in data && validStringValue(data.finderId, 1, 128))
+        ) &&
+        (!('ownerId' in data) || validStringValue(data.ownerId, 1, 128)) &&
+        (!('finderId' in data) || validStringValue(data.finderId, 1, 128)) &&
+        validStringValue(data.referenceCode, 3, 32) &&
+        data.type in ['lost', 'found'] &&
+        validStringValue(data.title, 2, 120) &&
+        data.category in ['wallet', 'phone', 'keys', 'bag', 'documents', 'other'] &&
+        validStringValue(data.description, 1, 2000) &&
+        validStringValue(data.color, 1, 40) &&
+        validStringValue(data.locationText, 1, 200) &&
+        isValidLatLng(data.lat, data.lng) &&
+        data.dateEvent is string &&
+        data.dateEvent.matches("^\\d{4}-\\d{2}-\\d{2}$") &&
+        validOptionalNullableString(data, 'timeEvent', 1, 20) &&
+        data.status in ['lost', 'found', 'matched', 'pending_verification', 'returned', 'rejected'] &&
+        data.handoverMode in ['collection_point', 'keep_with_finder'] &&
+        validOptionalNullableString(data, 'collectionPointId', 1, 100) &&
+        validOptionalNullableString(data, 'storageSlot', 1, 64) &&
+        isValidTimestampOrDate(data.createdAt);
+    }
+
+    function isValidItemPhoto(data, photoId) {
+      return validDocId(data, photoId) &&
+        hasRequiredFields(['itemId', 'url', 'isPrimary', 'order', 'isSensitive']) &&
+        hasOnlyAllowedFields(['id', 'itemId', 'url', 'isPrimary', 'order', 'isSensitive']) &&
+        validStringValue(data.itemId, 1, 128) &&
+        isValidPhotoUrl(data.url) &&
+        data.isPrimary is bool &&
+        data.order is number && data.order >= 0 && data.order <= 50 &&
+        data.isSensitive is bool;
+    }
+
+    function isValidCollectionPoint(data, pointId) {
+      return validDocId(data, pointId) &&
+        hasRequiredFields(['name', 'address', 'lat', 'lng', 'openingHours', 'partnerId']) &&
+        hasOnlyAllowedFields(['id', 'name', 'address', 'lat', 'lng', 'openingHours', 'partnerId']) &&
+        validStringValue(data.name, 1, 150) &&
+        validStringValue(data.address, 1, 300) &&
+        isValidLatLng(data.lat, data.lng) &&
+        validStringValue(data.openingHours, 1, 150) &&
+        validStringValue(data.partnerId, 1, 128);
+    }
+
+    function isValidPartner(data, partnerId) {
+      return validDocId(data, partnerId) &&
+        hasRequiredFields(['name', 'type', 'plan', 'processedCount', 'status', 'createdAt']) &&
+        hasOnlyAllowedFields(['id', 'name', 'type', 'plan', 'processedCount', 'status', 'createdAt']) &&
+        validStringValue(data.name, 1, 150) &&
+        validStringValue(data.type, 1, 80) &&
+        validStringValue(data.plan, 1, 80) &&
+        data.processedCount is number && data.processedCount >= 0 &&
+        data.status in ['active', 'renewal_pending', 'suspended'] &&
+        isValidTimestampOrDate(data.createdAt);
+    }
+
+    function isValidNotification(data, notificationId) {
+      return validDocId(data, notificationId) &&
+        hasRequiredFields(['userId', 'type', 'title', 'message', 'read', 'createdAt']) &&
+        hasOnlyAllowedFields(['id', 'userId', 'type', 'title', 'message', 'link', 'read', 'createdAt']) &&
+        validStringValue(data.userId, 1, 128) &&
+        validStringValue(data.type, 1, 64) &&
+        validStringValue(data.title, 1, 200) &&
+        validStringValue(data.message, 1, 1000) &&
+        validOptionalNullableString(data, 'link', 1, 500) &&
+        data.read is bool &&
+        isValidTimestampOrDate(data.createdAt);
+    }
+
+    function isValidFraudReport(data, reportId) {
+      return validDocId(data, reportId) &&
+        hasRequiredFields(['itemId', 'reporterId', 'reason', 'status', 'createdAt']) &&
+        hasOnlyAllowedFields(['id', 'itemId', 'reporterId', 'reason', 'status', 'reviewedBy', 'createdAt']) &&
+        validStringValue(data.itemId, 1, 128) &&
+        validStringValue(data.reporterId, 1, 128) &&
+        validStringValue(data.reason, 5, 1000) &&
+        data.status in ['pending', 'resolved', 'dismissed'] &&
+        validOptionalNullableString(data, 'reviewedBy', 1, 128) &&
+        isValidTimestampOrDate(data.createdAt);
+    }
+
+    function isValidMessage(data, messageId) {
+      return validDocId(data, messageId) &&
+        hasRequiredFields(['itemId', 'claimId', 'senderId', 'senderName', 'body', 'createdAt']) &&
+        hasOnlyAllowedFields(['id', 'itemId', 'claimId', 'senderId', 'senderName', 'body', 'createdAt']) &&
+        validStringValue(data.itemId, 1, 128) &&
+        validStringValue(data.claimId, 1, 128) &&
+        validStringValue(data.senderId, 1, 128) &&
+        validStringValue(data.senderName, 1, 100) &&
+        validStringValue(data.body, 1, 1000) &&
+        isValidTimestampOrDate(data.createdAt);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // 1. Users (contains PII: phone, email, passwordHash)
+    match /users/{userId} {
+      allow read: if isOwner(userId) || isAdmin();
+
+      allow create: if isAuthenticated() &&
+        isValidUser(request.resource.data, userId) && (
+          (
+            isOwner(userId) &&
+            request.resource.data.role in ['owner', 'finder'] &&
+            request.resource.data.status == 'active' &&
+            (!('collectionPointId' in request.resource.data) || request.resource.data.collectionPointId == null) &&
+            (!('passwordHash' in request.resource.data) || request.resource.data.passwordHash == '') &&
+            isRecentIfTimestamp(request.resource.data.createdAt)
+          ) ||
+          isAdmin()
+        );
+
+      allow update: if isAuthenticated() &&
+        isValidUser(request.resource.data, userId) && (
+          (
+            isOwner(userId) &&
+            resource.data.status == 'active' &&
+            areImmutableFieldsUnchanged(['id', 'role', 'status', 'collectionPointId', 'passwordHash', 'createdAt'])
+          ) ||
+          isAdmin()
+        );
+
+      allow delete: if isAdmin();
+    }
+
+    // 2. Items (publicly readable non-sensitive listings only)
+    match /items/{itemId} {
+      allow read: if true;
+
+      allow create: if isActiveUser() &&
+        isValidItem(request.resource.data, itemId) &&
+        (
+          isAdmin() ||
+          (
+            request.resource.data.type in ['lost', 'found'] &&
+            request.resource.data.status in ['lost', 'found'] &&
+            request.resource.data.status == request.resource.data.type &&
+            (!('ownerId' in request.resource.data) || request.resource.data.ownerId == request.auth.uid) &&
+            (!('finderId' in request.resource.data) || request.resource.data.finderId == request.auth.uid) &&
+            (!('storageSlot' in request.resource.data) || request.resource.data.storageSlot == null) &&
+            isRecentIfTimestamp(request.resource.data.createdAt)
+          )
+        );
+
+      allow update: if isActiveUser() &&
+        isValidItem(request.resource.data, itemId) && (
+          (
+            isAdmin() &&
+            areImmutableFieldsUnchanged(['id', 'ownerId', 'finderId', 'createdAt'])
+          ) ||
+          (
+            isItemOwnerOrFinder(resource.data) &&
+            !(resource.data.status in ['returned', 'rejected']) &&
+            request.resource.data.status != 'rejected' &&
+            areImmutableFieldsUnchanged([
+              'id', 'referenceCode', 'type', 'ownerId', 'finderId', 'createdAt', 'storageSlot'
+            ])
+          ) ||
+          (
+            isStaffForItemData(resource.data) &&
+            resource.data.status != 'rejected' &&
+            request.resource.data.status != 'rejected' &&
+            areImmutableFieldsUnchanged([
+              'id', 'referenceCode', 'type', 'ownerId', 'finderId',
+              'createdAt', 'handoverMode', 'collectionPointId'
+            ])
+          )
+        );
+
+      allow delete: if isAdmin();
+    }
+
+    // 3. Item Secrets (marks, serialHint, sensitiveNotes — server-written only)
+    match /itemSecrets/{itemId} {
+      allow read: if isAuthenticated() && (
+        isItemOwnerById(itemId) ||
+        isStaffForItem(itemId) ||
+        isAdmin() ||
+        hasApprovedClaim(itemId) ||
+        ('approvedClaimantId' in resource.data && resource.data.approvedClaimantId == request.auth.uid)
+      );
+      allow create, update, delete: if false;
+    }
+
+    // 4. Item Photos (public when isSensitive == false; restricted when true)
+    match /itemPhotos/{photoId} {
+      allow read: if resource.data.isSensitive == false ||
+        (
+          isAuthenticated() && (
+            isItemOwnerById(resource.data.itemId) ||
+            isStaffForItem(resource.data.itemId) ||
+            isAdmin() ||
+            hasApprovedClaim(resource.data.itemId)
+          )
+        );
+
+      allow create: if isActiveUser() &&
+        isValidItemPhoto(request.resource.data, photoId) &&
+        itemExists(request.resource.data.itemId) && (
+          isItemOwnerById(request.resource.data.itemId) ||
+          isStaffForItem(request.resource.data.itemId) ||
+          isAdmin()
+        );
+
+      allow update: if isActiveUser() &&
+        isValidItemPhoto(request.resource.data, photoId) &&
+        areImmutableFieldsUnchanged(['id', 'itemId']) && (
+          isItemOwnerById(resource.data.itemId) ||
+          isStaffForItem(resource.data.itemId) ||
+          isAdmin()
+        );
+
+      allow delete: if isActiveUser() && (
+        isItemOwnerById(resource.data.itemId) ||
+        isStaffForItem(resource.data.itemId) ||
+        isAdmin()
+      );
+    }
+
+    // 5. Security Questions (contains answerHash — strictly server-only via firebase-admin)
+    match /securityQuestions/{questionId} {
+      allow read, write: if false;
+    }
+
+    // 6. Claims (server-written only to enforce 3-attempt limit & 24h lockouts)
+    match /claims/{claimId} {
+      allow read: if isAuthenticated() && (
+        resource.data.claimantId == request.auth.uid ||
+        isItemOwnerById(resource.data.itemId) ||
+        isStaffForItem(resource.data.itemId) ||
+        isAdmin()
+      );
+      allow create, update, delete: if false;
+    }
+
+    // 7a. Collection Points (publicly readable; admin-only writes)
+    match /collectionPoints/{pointId} {
+      allow read: if true;
+      allow create: if isAdmin() && isValidCollectionPoint(request.resource.data, pointId);
+      allow update: if isAdmin() &&
+        isValidCollectionPoint(request.resource.data, pointId) &&
+        areImmutableFieldsUnchanged(['id']);
+      allow delete: if isAdmin();
+    }
+
+    // 7b. Partners (staff/admin read; admin-only writes)
+    match /partners/{partnerId} {
+      allow read: if isStaff() || isAdmin();
+      allow create: if isAdmin() && isValidPartner(request.resource.data, partnerId);
+      allow update: if isAdmin() &&
+        isValidPartner(request.resource.data, partnerId) &&
+        areImmutableFieldsUnchanged(['id', 'createdAt']);
+      allow delete: if isAdmin();
+    }
+
+    // 8. Handovers (claimant via approved claim lookup, collection-point staff, or admin; server-written only)
+    match /handovers/{handoverId} {
+      allow read: if isAuthenticated() && (
+        isApprovedClaimDoc(resource.data.claimId, resource.data.itemId) ||
+        isStaffForItem(resource.data.itemId) ||
+        isAdmin()
+      );
+      allow create, update, delete: if false;
+    }
+
+    // 9. Notifications (owner or admin read; owner can only toggle 'read' boolean)
+    match /notifications/{notificationId} {
+      allow read: if isAuthenticated() && (
+        resource.data.userId == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if false;
+      allow update: if isAuthenticated() &&
+        resource.data.userId == request.auth.uid &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']) &&
+        isValidNotification(request.resource.data, notificationId);
+      allow delete: if isAdmin();
+    }
+
+    // 10. Fraud Reports (authenticated active users create pending; reporter or admin read; admin update/delete)
+    match /fraudReports/{reportId} {
+      allow read: if isAuthenticated() && (
+        resource.data.reporterId == request.auth.uid ||
+        isAdmin()
+      );
+
+      allow create: if isActiveUser() &&
+        isValidFraudReport(request.resource.data, reportId) &&
+        itemExists(request.resource.data.itemId) &&
+        request.resource.data.reporterId == request.auth.uid &&
+        request.resource.data.status == 'pending' &&
+        (!('reviewedBy' in request.resource.data) || request.resource.data.reviewedBy == null) &&
+        isRecentIfTimestamp(request.resource.data.createdAt);
+
+      allow update: if isAdmin() &&
+        isValidFraudReport(request.resource.data, reportId) &&
+        areImmutableFieldsUnchanged(['id', 'itemId', 'reporterId', 'reason', 'createdAt']);
+
+      allow delete: if isAdmin();
+    }
+
+    // 11. Messages (safe in-app chat for finder-kept items; no phone exposure)
+    match /messages/{messageId} {
+      allow read: if isAuthenticated() && (
+        isAdmin() ||
+        resource.data.senderId == request.auth.uid ||
+        isItemOwnerById(resource.data.itemId) ||
+        isApprovedClaimDoc(resource.data.claimId, resource.data.itemId)
+      );
+
+      allow create: if isActiveUser() &&
+        isValidMessage(request.resource.data, messageId) &&
+        itemExists(request.resource.data.itemId) &&
+        getItemData(request.resource.data.itemId).handoverMode == 'keep_with_finder' &&
+        exists(/databases/$(database)/documents/claims/$(request.resource.data.claimId)) &&
+        get(/databases/$(database)/documents/claims/$(request.resource.data.claimId)).data.itemId == request.resource.data.itemId &&
+        get(/databases/$(database)/documents/claims/$(request.resource.data.claimId)).data.status == 'approved' && (
+          isAdmin() ||
+          (
+            request.resource.data.senderId == request.auth.uid &&
+            isRecentIfTimestamp(request.resource.data.createdAt) && (
+              isItemOwnerById(request.resource.data.itemId) ||
+              get(/databases/$(database)/documents/claims/$(request.resource.data.claimId)).data.claimantId == request.auth.uid
+            )
+          )
+        );
+
+      allow update, delete: if isAdmin();
+    }
+
+    // Default deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

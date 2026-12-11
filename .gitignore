@@ -1,0 +1,30 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Next.js
+.next/
+out/
+build/
+
+# Environment & Secrets
+.env
+.env.local
+.env.*.local
+serviceAccountKey.json
+firebase-service-account*.json
+
+# Local dev database & uploads
+data/dawwar-db.json
+public/uploads/*
+!public/uploads/.gitkeep
+
+# Logs & OS
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+.DS_Store
+Thumbs.db
+*.tsbuildinfo
+next-env.d.ts
